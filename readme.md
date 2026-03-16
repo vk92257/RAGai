@@ -1,198 +1,236 @@
-# aiLLM Tool Setup & Troubleshooting SOP
+# ai — Local RAG CLI for Codebases
+
+A local, privacy-first CLI that indexes your codebase into a vector store and lets you ask questions about it using a local LLM. No data leaves your machine.
+
+**Stack:** Python 3 · Ollama · nomic-embed-text · qwen2.5-coder:7b · ChromaDB
 
 ---
 
-## 1. Overview
-This SOP covers the complete setup of the `aiLLM` tool, fixing common issues (chromadb, SSL), and managing shell aliases in `.zshrc` on macOS.
+## Prerequisites
+
+| Requirement | Check |
+|-------------|-------|
+| macOS / Linux | — |
+| Python 3.10+ | `python3 --version` |
+| [Ollama](https://ollama.com) installed | `ollama --version` |
 
 ---
 
-## 2. Prerequisites
-- macOS with Homebrew installed
-- Python 3 installed (`python3 --version`)
-- `zsh` as default shell
-- Access to `~/WSpace/tools/aiLLM/`
+## Quick Start
 
----
-
-## 3. Setting Up aiLLM From Scratch
-
-### Step 1 — Navigate to the tool directory
 ```bash
-cd ~/WSpace/tools/aiLLM
+# 1. Clone the repo
+git clone <repo-url> && cd aiLLM
+
+# 2. Run full setup (venv + deps + models + shell alias)
+make setup
+
+# 3. Reload your shell
+source ~/.zshrc   # or ~/.bashrc
+
+# 4. cd into any project and index it
+cd ~/my-project
+ai index
+
+# 5. Ask questions
+ai ask "what does this repo do?"
 ```
 
-### Step 2 — Create a virtual environment
+Or do it step by step — see below.
+
+---
+
+## Step-by-Step Setup
+
+### 1. Clone and enter the directory
+
+```bash
+git clone <repo-url>
+cd aiLLM
+```
+
+### 2. Create a virtual environment
+
 ```bash
 python3 -m venv venv
 ```
 
-### Step 3 — Activate the virtual environment
+### 3. Activate it and install dependencies
+
 ```bash
 source venv/bin/activate
-```
-
-### Step 4 — Install dependencies
-```bash
-pip install chromadb
-
-# If requirements.txt exists
 pip install -r requirements.txt
 ```
 
-### Step 5 — Set up the alias in ~/.zshrc
+### 4. Pull the Ollama models
+
 ```bash
-echo 'alias ai="/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/python3 /Users/vivek.kumar/WSpace/tools/aiLLM/ai.py"' >> ~/.zshrc
+ollama pull nomic-embed-text
+ollama pull qwen2.5-coder:7b
+```
+
+### 5. Add the shell alias
+
+Add this line to your `~/.zshrc` (or `~/.bashrc`):
+
+```bash
+alias ai="$(pwd)/venv/bin/python3 $(pwd)/ai.py"
+```
+
+Then reload:
+
+```bash
 source ~/.zshrc
 ```
 
-### Step 6 — Test
+### 6. Verify
+
 ```bash
+ai index    # should scan and index the current directory
+ai ask "explain this code"
+```
+
+---
+
+## Usage
+
+Run these commands from inside any project directory you want to query.
+
+### Index the current repo
+
+```bash
+ai index
+```
+
+Scans for source files (`.py`, `.java`, `.kt`, `.swift`, `.js`, `.ts`, `.cfg`, `.sql`), chunks them, embeds with `nomic-embed-text`, and stores in a local ChromaDB vector database.
+
+Indexing is **incremental** — re-running skips already-indexed chunks.
+
+### Ask a question
+
+```bash
+ai ask "where is the database connection pool configured?"
+```
+
+Retrieves the most relevant code chunks, builds a context-grounded prompt, and streams an answer from the local LLM.
+
+### Search for code
+
+```bash
+ai search "authentication middleware"
+```
+
+Returns the top matching code chunks without sending them to the LLM — useful for quick lookups.
+
+### Verbose / debug mode
+
+```bash
+AI_VERBOSE=1 ai ask "how does auth work?"
+```
+
+Prints cosine distances for all retrieved chunks so you can tune relevance.
+
+---
+
+## Re-indexing from Scratch
+
+If you change branches or want a fresh index, delete the generated data and re-index:
+
+```bash
+# from inside the project directory
+rm -rf chroma_db .embed_cache.json
+ai index
+```
+
+Or use the Makefile:
+
+```bash
+make clean    # removes chroma_db and embed cache
 ai index
 ```
 
 ---
 
-## 4. Fixing chromadb / SSL Issues
+## Configuration
 
-### Issue 1 — ModuleNotFoundError: No module named 'chromadb'
+These are the defaults in `ai.py`. Edit them to tune behavior.
 
-**Cause:** Wrong Python being used (system Python instead of venv Python)
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model |
+| `CHAT_MODEL` | `qwen2.5-coder:7b` | Ollama chat model (use `:14b` for better accuracy) |
+| `MAX_EMBED_CHARS` | `4000` | Max characters sent to the embedding API |
+| `chunk max_size` | `1000` | Target chunk size in characters |
+| `chunk overlap` | `100` | Overlap between chunks to preserve context |
+| `n_fetch` | `10` | Candidates retrieved from vector DB |
+| `n_use` | `4` | Best chunks passed to the LLM |
+| `threshold` | `1.0` | Cosine distance cutoff (0 = identical, 2 = opposite) |
+| `temperature` | `0.1` | LLM temperature — keep low for factual code Q&A |
+| `workers` | `4` | Concurrent embedding threads |
 
-**Fix:**
-```bash
-# Verify chromadb is in the venv
-/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/pip list | grep chroma
+---
 
-# If missing, install it
-/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/pip install chromadb
+## Project Structure
+
+```
+aiLLM/
+├── ai.py                 # main CLI script
+├── requirements.txt      # Python dependencies
+├── Makefile              # setup / clean / alias helpers
+├── readme.md             # this file
+├── v1.md                 # optimization guide (reference)
+├── chroma_db/            # vector store (auto-created, gitignored)
+└── .embed_cache.json     # embedding cache (auto-created, gitignored)
 ```
 
 ---
 
-### Issue 2 — externally-managed-environment error
+## Troubleshooting
 
-**Cause:** macOS system Python blocks global pip installs
+### "No relevant code found"
 
-**Fix:** Always use a virtual environment
+- **Re-index from scratch:** `rm -rf chroma_db .embed_cache.json && ai index`
+- **Check Ollama is running:** `ollama list` should show your models
+- **Use verbose mode:** `AI_VERBOSE=1 ai ask "your question"` to inspect distances
+
+### ModuleNotFoundError: chromadb
+
+Your alias is pointing to the system Python instead of the venv Python.
+
 ```bash
-cd ~/WSpace/tools/aiLLM
-python3 -m venv venv
-source venv/bin/activate
-pip install chromadb
+# Verify chromadb is installed in the venv
+./venv/bin/pip list | grep chroma
+
+# Fix the alias — it must use the venv python
+grep "alias ai" ~/.zshrc
 ```
 
----
+### SSL / TLS certificate errors (corporate VPN)
 
-### Issue 3 — SSL TLS CA certificate error
-```
-Could not find a suitable TLS CA certificate bundle,
-invalid path: /tmp/nscacert_combined.pem
-```
-
-**Cause:** Corporate VPN/proxy (e.g. Zscaler) intercepting SSL
-
-**Fix Option 1 — Disconnect VPN and retry:**
 ```bash
-pip install chromadb
-```
+# Option 1: disconnect VPN and retry
+pip install -r requirements.txt
 
-**Fix Option 2 — Point pip to system certs:**
-```bash
+# Option 2: point pip to system certs
 export SSL_CERT_FILE=/etc/ssl/cert.pem
 export REQUESTS_CA_BUNDLE=/etc/ssl/cert.pem
-pip install chromadb
+pip install -r requirements.txt
 ```
 
-**Fix Option 3 — Export system keychain certs:**
-```bash
-security find-certificate -a -p /Library/Keychains/System.keychain > /tmp/certs.pem
-export SSL_CERT_FILE=/tmp/certs.pem
-pip install chromadb
-```
+### Embedding errors: "input length exceeds context length"
+
+A few oversized chunks may fail — this is expected and those chunks are skipped. If many chunks fail, try reducing `MAX_EMBED_CHARS` in `ai.py`.
 
 ---
 
-## 5. Managing Aliases in ~/.zshrc
+## Supported File Types
 
-### View current aliases
-```bash
-grep "alias" ~/.zshrc
-```
+`.py` · `.java` · `.kt` · `.swift` · `.js` · `.ts` · `.cfg` · `.sql`
 
-### Add a new alias
-```bash
-echo 'alias ai="/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/python3 /Users/vivek.kumar/WSpace/tools/aiLLM/ai.py"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-### Check for duplicate aliases
-```bash
-grep "alias ai" ~/.zshrc
-```
-
-### Remove a duplicate alias by line number
-```bash
-# Find line number first
-grep -n "alias ai" ~/.zshrc
-
-# Delete the duplicate line (replace 154 with actual line number)
-sed -i '' '154d' ~/.zshrc
-source ~/.zshrc
-```
-
-### Recommended aliases for better CLI experience
-```bash
-# Add all at once
-cat >> ~/.zshrc << 'EOF'
-
-# Modern CLI tools
-alias l="eza -la --icons --git"
-alias ll="eza -la --icons --git --sort=modified"
-alias lt="eza --tree --icons --level=2"
-alias cat="bat --style=auto"
-alias grep="rg"
-alias ai="/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/python3 /Users/vivek.kumar/WSpace/tools/aiLLM/ai.py"
-EOF
-
-source ~/.zshrc
-```
+To add more, edit the `EXTS` set in the `index_repo()` function.
 
 ---
 
-## 6. Installing Modern CLI Tools
-```bash
-brew install eza bat ripgrep
-```
+## License
 
-| Tool | Replaces | Usage |
-|------|----------|-------|
-| `eza` | `ls` | `eza -la --icons --git` |
-| `bat` | `cat` | `bat --style=auto filename` |
-| `ripgrep` | `grep` | `rg "search term"` |
-
----
-
-## 7. Quick Troubleshooting Checklist
-
-| Issue | Check | Fix |
-|-------|-------|-----|
-| `ModuleNotFoundError: chromadb` | `grep "alias ai" ~/.zshrc` | Point alias to venv Python |
-| Duplicate alias | `grep -n "alias ai" ~/.zshrc` | `sed -i '' '<line>d' ~/.zshrc` |
-| SSL cert error | Check VPN status | Disconnect VPN or export certs |
-| Alias not updating | `source ~/.zshrc` | Reload shell config |
-| Wrong Python used | `which python3` | Use full venv path in alias |
-
----
-
-## 8. Verify Everything is Working
-```bash
-# Check alias is correct
-grep "alias ai" ~/.zshrc
-
-# Check venv Python has chromadb
-/Users/vivek.kumar/WSpace/tools/aiLLM/venv/bin/pip list | grep chroma
-
-# Run the tool
-ai index
-```
+Internal tool — not for redistribution.
